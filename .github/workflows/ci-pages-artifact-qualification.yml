@@ -1,0 +1,65 @@
+name: Isolated Pages artifact validation rehearsal
+on:
+  push:
+    branches: ['ci/pages-artifact-qualification-04822d0']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 04822d028f27f5173410f07881b38c15aba82466
+          persist-credentials: false
+      - name: Verify exact Pages candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 04822d028f27f5173410f07881b38c15aba82466
+          test "$(git hash-object .github/workflows/sync-public-source.yml)" = b4c54e3a6c02f45530715700cc0dc98ced9d0659
+          git log -1 --format='%H %T'
+      - name: Execute actual validation step against isolated fixtures
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, subprocess, tempfile
+          source = pathlib.Path(".github/workflows/sync-public-source.yml").read_text().splitlines()
+          i = next(i for i,l in enumerate(source) if l.strip() == "- name: Check artifact provenance and upstream freshness")
+          j = next(j for j in range(i+1,len(source)) if source[j].strip() == "run: |")
+          lines=[]
+          for l in source[j+1:]:
+              if l and not l.startswith("          "): break
+              lines.append(l[10:])
+          body="\n".join(lines)
+          sha="a"*40
+          with tempfile.TemporaryDirectory(prefix="pages check ") as t:
+              root=pathlib.Path(t); bin=root/"bin"; bin.mkdir()
+              git=bin/"git"; git.write_text('#!/bin/sh\nprintf "%s\\trefs/heads/main\\n" "$MOCK_CURRENT"\n'); git.chmod(0o755)
+              find=bin/"find"; find.write_text('#!/bin/sh\nif [ "$MOCK_SCAN_FAIL" = 1 ]; then exit 1; fi\nexec /usr/bin/find "$@"\n'); find.chmod(0o755)
+              import shutil
+              for case in ["valid","symlink","dangling","missing","scan_error","wrong_sha","wrong_domain","empty_sitemap","empty_robots","stale","missing_marker","bad_source"]:
+                  art=root/"benefactor-site"
+                  if art.exists(): shutil.rmtree(art)
+                  art.mkdir()
+                  for k,v in {"site-source-sha.txt":sha,"CNAME":"benefactor.cc",".nojekyll":"","sitemap.xml":"<urlset/>","robots.txt":"Sitemap: https://benefactor.cc/sitemap.xml"}.items():
+                      (art/k).write_text(v+"\n" if v else "")
+                  env=dict(os.environ,RUNNER_TEMP=t,SOURCE_SHA=sha,MOCK_CURRENT=sha,MOCK_SCAN_FAIL="0",PATH=str(bin)+":"+os.environ["PATH"])
+                  if case=="symlink": (art/"link").symlink_to(art/"CNAME")
+                  if case=="dangling": (art/"link").symlink_to(art/"missing")
+                  if case=="missing": shutil.rmtree(art)
+                  if case=="scan_error": env["MOCK_SCAN_FAIL"]="1"
+                  if case=="wrong_sha": (art/"site-source-sha.txt").write_text("b"*40)
+                  if case=="wrong_domain": (art/"CNAME").write_text("example.invalid")
+                  if case=="empty_sitemap": (art/"sitemap.xml").write_text("")
+                  if case=="empty_robots": (art/"robots.txt").write_text("")
+                  if case=="stale": env["MOCK_CURRENT"]="b"*40
+                  if case=="missing_marker": (art/".nojekyll").unlink()
+                  if case=="bad_source": env["SOURCE_SHA"]="invalid"
+                  p=subprocess.run(["bash","-c",body],env=env,capture_output=True,text=True)
+                  assert (p.returncode==0)==(case=="valid"), (case,p.returncode,p.stderr)
+                  print("PASS",case)
+          print("ARTIFACT_VALIDATION_PASS 12/12")
+          PY
+          git diff --exit-code
