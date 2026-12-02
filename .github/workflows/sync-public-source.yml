@@ -123,7 +123,11 @@ jobs:
           test "$(cat dist/CNAME)" = 'benefactor.cc'
           test -s dist/sitemap.xml
           test -s dist/robots.txt
-          if find dist -type l | grep -q .; then
+          symlink="$(find dist -type l -print -quit)" || {
+            echo 'Static artifact scan failed' >&2
+            exit 1
+          }
+          if [[ -n "$symlink" ]]; then
             echo 'Refusing symlinks in static artifact' >&2
             exit 1
           fi
@@ -169,15 +173,21 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          test "$(cat $RUNNER_TEMP/benefactor-site/site-source-sha.txt)" = "$SOURCE_SHA"
-          test "$(cat $RUNNER_TEMP/benefactor-site/CNAME)" = 'benefactor.cc'
-          test -f $RUNNER_TEMP/benefactor-site/.nojekyll
-          test -s $RUNNER_TEMP/benefactor-site/sitemap.xml
-          test -s $RUNNER_TEMP/benefactor-site/robots.txt
-          if find staging -type l | grep -q .; then
+          artifact="$RUNNER_TEMP/benefactor-site"
+          test -d "$artifact"
+          symlink="$(find "$artifact" -type l -print -quit)" || {
+            echo 'Release artifact scan failed' >&2
+            exit 1
+          }
+          if [[ -n "$symlink" ]]; then
             echo 'Unexpected symlink in release artifact' >&2
             exit 1
           fi
+          test "$(cat "$artifact/site-source-sha.txt")" = "$SOURCE_SHA"
+          test "$(cat "$artifact/CNAME")" = 'benefactor.cc'
+          test -f "$artifact/.nojekyll"
+          test -s "$artifact/sitemap.xml"
+          test -s "$artifact/robots.txt"
           current="$(git -c credential.helper= ls-remote https://github.com/ORESoftware/benefactor.cc.git refs/heads/main | cut -f1)"
           test "$current" = "$SOURCE_SHA" || {
             echo 'Source main advanced during build; defer stale deployment.' >&2
