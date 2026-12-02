@@ -1,0 +1,49 @@
+name: Temporary public Benefactor source qualification
+on:
+  push:
+    branches: ['ci/benefactor-showcase-exact-744d1c7d']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Fetch exact public source anonymously
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init upstream
+          git -C upstream -c credential.helper= fetch --depth=1 https://github.com/ORESoftware/benefactor.cc.git 744d1c7daa69b9d646425ba1a43075061d1feed6
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 744d1c7daa69b9d646425ba1a43075061d1feed6
+          git -C upstream log -1 --format='SOURCE_HEAD_TREE %H %T'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Test and build exact source
+        working-directory: upstream
+        env:
+          CUSTOM_DOMAIN: benefactor.cc
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm test
+          node --test tests/industry-showcase.test.mjs
+          npm audit --omit=dev
+          npm run build
+          node --test tests/site-discovery.buildcheck.mjs
+          test -s dist/index.html
+          test -s dist/sitemap.xml
+          test -s dist/robots.txt
+          grep -Fq 'industry-showcase-heading' dist/index.html
+          test "$(git rev-parse HEAD)" = 744d1c7daa69b9d646425ba1a43075061d1feed6
+          git diff --exit-code
+          git diff --cached --exit-code
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
