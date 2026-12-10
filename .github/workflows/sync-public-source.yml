@@ -37,9 +37,10 @@ jobs:
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid source HEAD' >&2; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           previous="$(cat site-source-sha.txt 2>/dev/null || true)"
-          if [[ "$previous" == "$sha" ]]; then
+          source .github/scripts/public-revision.sh
+          if [[ "$previous" == "$sha" ]] && public_revision_matches "$sha"; then
             echo 'changed=false' >> "$GITHUB_OUTPUT"
-            echo "Already published exact source $sha"
+            echo "Already published exact source $sha (repository and live marker)"
           else
             echo 'changed=true' >> "$GITHUB_OUTPUT"
             echo "Source change detected: $sha"
@@ -214,19 +215,23 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
 
-      - name: Check public sitemap and robots discovery
+      - name: Check exact public source revision, sitemap and robots discovery
         shell: bash
+        env:
+          SOURCE_SHA: ${{ needs.inspect.outputs.source_sha }}
         run: |
           set -euo pipefail
+          source .github/scripts/public-revision.sh
           for attempt in $(seq 1 24); do
-            if curl -fsSL --max-time 15 'https://benefactor.cc/sitemap.xml' | grep -Fq '<loc>https://benefactor.cc/blogs/' \
+            if public_revision_matches "$SOURCE_SHA" \
+              && curl -fsSL --max-time 15 'https://benefactor.cc/sitemap.xml' | grep -Fq '<loc>https://benefactor.cc/blogs/' \
               && curl -fsSL --max-time 15 'https://benefactor.cc/robots.txt' | grep -Fq 'Sitemap: https://benefactor.cc/sitemap.xml'; then
-              echo 'Both public discovery resources are available.'
+              echo 'Exact source revision and both public discovery resources are available.'
               exit 0
             fi
             sleep 5
           done
-          echo 'Public sitemap/robots verification failed' >&2
+          echo 'Public source revision or sitemap/robots verification failed' >&2
           exit 1
 
 # Verified source release sync requested: 0f8a6a3fcab008952bda18fa1b585554b3adcc11
